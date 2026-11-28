@@ -42,8 +42,8 @@
         font: inherit; font-size: 1rem; color: var(--text); background: var(--card);
         border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px;
     }
-    label input { display: block; width: 100%; margin-top: 4px; font-weight: 400; }
-    input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    label input, label select { display: block; width: 100%; margin-top: 4px; font-weight: 400; }
+    input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     input.invalid { border-color: var(--bad); outline: 1px solid var(--bad); }
     .tablewrap { overflow-x: auto; }
     table { border-collapse: collapse; }
@@ -116,6 +116,15 @@
                 <input id="off" type="number" step="any" inputmode="decimal" value="0">
                 <small>UK: 0 in winter, +1 in summer (BST)</small>
             </label>
+            <label>Device calibration
+                <select id="zero">
+                    <option value="0">0&deg;</option>
+                    <option value="90">90&deg;</option>
+                    <option value="180" selected>180&deg;</option>
+                    <option value="270">270&deg;</option>
+                </select>
+                <small>Angle read when the sun shines directly on the wall</small>
+            </label>
         </div>
     </section>
 
@@ -129,7 +138,7 @@
                         <th title="Clear the tick to leave a row out of the calculation">Use</th>
                         <th>Date</th>
                         <th>Time (hh:mm:ss)</th>
-                        <th class="out">Measured azimuth (&deg;)</th>
+                        <th class="out">Measured angle (&deg;)</th>
                         <th class="out">Calculated azimuth (&deg;)</th>
                         <th class="out">Declination East of South (&deg;)</th>
                         <th class="out" title="This row's declination minus the mean declination">Delta (&deg;)</th>
@@ -159,7 +168,7 @@
         </div>
         <p class="sub" id="decSub"></p>
         <dl class="stats" id="stats"></dl>
-        <div class="chartbox"><canvas id="chart" role="img" aria-label="Scatter plot of declination east of south against measured azimuth for each measurement"></canvas></div>
+        <div class="chartbox"><canvas id="chart" role="img" aria-label="Scatter plot of declination east of south against measured angle for each measurement"></canvas></div>
         <p id="chartNote" hidden>The chart library could not be loaded (it comes from cdnjs.cloudflare.com), so the graph is unavailable. The table and statistics above are unaffected.</p>
     </section>
 </main>
@@ -294,8 +303,9 @@ function fmtDate(iso) {                                        // 'yyyy-mm-dd' -
 // Shows any readable date in the standard form; leaves unreadable text as typed.
 function dateForDisplay(s) { const iso = normaliseDate(s); return iso ? fmtDate(iso) : (s || ''); }
 
-// The tool reads compass bearings (from North, clockwise), but solarPosition()
-// measures from South, positive toward West: add 180 degrees.
+// Compass bearings are from North, clockwise, but solarPosition() measures from
+// South, positive toward West: add 180 degrees. (The device's own zero is
+// handled separately by the "Device calibration" setting.)
 const toCompass = azSouth => mod360(180 + azSouth);
 
 const T95 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160,
@@ -355,7 +365,7 @@ function addRow(d = {}) {
             '<input type="date" class="pick" tabindex="-1" aria-hidden="true">' +
         '</span></td>' +
         '<td><input type="text" class="time" placeholder="hh:mm:ss" maxlength="11" autocomplete="off" spellcheck="false" aria-label="Time, hh:mm:ss"></td>' +
-        '<td><input type="number" class="meas" step="any" inputmode="decimal" aria-label="Measured azimuth in degrees"></td>' +
+        '<td><input type="number" class="meas" step="any" inputmode="decimal" aria-label="Measured angle in degrees"></td>' +
         '<td class="out calc"></td>' +
         '<td class="out dec"></td>' +
         '<td class="out delta"></td>' +
@@ -402,7 +412,7 @@ function onEdit(e) {
     invalidate();
 }
 tbody.addEventListener('input', onEdit);
-['lat', 'lon', 'off'].forEach(id => {
+['lat', 'lon', 'off', 'zero'].forEach(id => {
     $(id).addEventListener('input', onEdit);
     $(id).addEventListener('change', onEdit);
 });
@@ -469,6 +479,7 @@ function calculate() {
     if (!Number.isFinite(lat) || lat < -90 || lat > 90) return fail(latEl, 'Enter a latitude between −90 and 90 degrees.');
     if (!Number.isFinite(lon) || lon < -180 || lon > 180) return fail(lonEl, 'Enter a longitude between −180 and 180 degrees (east positive).');
     if (!Number.isFinite(off) || off < -14 || off > 14) return fail(offEl, 'Enter the time zone as hours from GMT/UT, between −14 and 14.');
+    const zero = Number($('zero').value);          // device reading when the sun is normal to the wall
 
     // --- rows ---
     const items = [];
@@ -487,7 +498,10 @@ function calculate() {
 
         const pos = solarPosition(toUtClock(date, hms, off), lat, lon);
         const calc = toCompass(pos.azimuth);
-        const dec = wrap180(meas - calc);          // wall declination east of south implied by this reading
+        // Wall declination east of south implied by this reading. The device reads
+        // `zero` when the sun is on the wall's normal and increases clockwise, so
+        // meas - zero = calc - normalBearing, and declination = 180 - normalBearing.
+        const dec = wrap180(meas - calc + 180 - zero);
         tr.querySelector('.calc').textContent = f2(calc);
         tr.querySelector('.dec').textContent = signed(dec);
         tr.dataset.calc = calc.toFixed(4);
@@ -502,12 +516,12 @@ function calculate() {
     });
 
     if (badRows) {
-        setStatus(`Row ${firstBad.n}${badRows > 1 ? ` and ${badRows - 1} more` : ''} ${badRows > 1 ? 'have' : 'has'} a missing or unreadable date, time or azimuth. Fix the highlighted fields and calculate again.` +
+        setStatus(`Row ${firstBad.n}${badRows > 1 ? ` and ${badRows - 1} more` : ''} ${badRows > 1 ? 'have' : 'has'} a missing or unreadable date, time or measured angle. Fix the highlighted fields and calculate again.` +
                   (badDate ? ' Dates must be written like 06-Aug-2026.' : ''), 'err');
         invalidate();   // clears computed cells only; the highlights stay
         return;
     }
-    if (!items.length) { setStatus('Enter at least one measurement (time and measured azimuth).', 'err'); return; }
+    if (!items.length) { setStatus('Enter at least one measurement (time and measured angle).', 'err'); return; }
 
     const used = items.filter(i => i.use);
     if (!used.length) {
@@ -530,7 +544,7 @@ function calculate() {
         else exclPts.push({ x: mod360(it.meas), y: st.ref + wrap180(it.dec - st.ref), info });
     });
 
-    showResults(st, items.length, { lat, lon, off });
+    showResults(st, items.length, { lat, lon, off, zero });
     lastRender = { used: usedPts, excluded: exclPts, mean: st.mean, sd: st.sd };
     drawChart();
 
@@ -545,7 +559,7 @@ function showResults(st, total, ctx) {
     $('decBig').textContent = signed(dec) + '°';
     $('decText').textContent = 'Mean wall declination (east of south)';
     $('decSub').textContent =
-        `Location ${ctx.lat}°, ${ctx.lon}° · time zone UT ${ctx.off >= 0 ? '+' : '−'}${Math.abs(ctx.off)} h`;
+        `Location ${ctx.lat}°, ${ctx.lon}° · time zone UT ${ctx.off >= 0 ? '+' : '−'}${Math.abs(ctx.off)} h · device calibration ${ctx.zero}°`;
     const ci = Number.isFinite(st.half) ? `${signed(wrap180(st.mean - st.half))} to ${signed(wrap180(st.mean + st.half))}°` : '–';
     const rows = [
         ['Measurements used', `${st.n} of ${total}`],
@@ -557,7 +571,7 @@ function showResults(st, total, ctx) {
 }
 
 /* =====================================================================
-   Chart: declination against azimuth
+   Chart: declination against measured angle
    ===================================================================== */
 function drawChart() {
     if (!lastRender) return;
@@ -603,7 +617,7 @@ function drawChart() {
             maintainAspectRatio: false,
             animation: false,
             scales: {
-                x: { type: 'linear', min: xmin, max: xmax, title: { display: true, text: 'Measured azimuth (° from North, clockwise)' } },
+                x: { type: 'linear', min: xmin, max: xmax, title: { display: true, text: 'Measured angle (°)' } },
                 y: { title: { display: true, text: 'Declination east of south (°)' } }
             },
             plugins: {
@@ -623,8 +637,9 @@ if (window.matchMedia) {
 /* =====================================================================
    CSV save / load
    ===================================================================== */
-const CSV_HEADER = ['date', 'time', 'measured_azimuth', 'use', 'calculated_azimuth', 'declination_east_of_south',
-                    'delta', 'latitude', 'longitude', 'tz_offset_hours'];
+const CSV_HEADER = ['date', 'time', 'measured_angle', 'use', 'calculated_azimuth', 'declination_east_of_south',
+                    'delta', 'latitude', 'longitude', 'tz_offset_hours', 'device_calibration'];
+const CALIBRATIONS = ['0', '90', '180', '270'];
 
 function saveCsv() {
     const lines = [CSV_HEADER.join(',')];
@@ -637,7 +652,7 @@ function saveCsv() {
         lines.push([
             dateForDisplay(tr.querySelector('.date').value.trim()), timeOut, meas, tr.querySelector('.use').checked ? 1 : 0,
             tr.dataset.calc || '', tr.dataset.dec || '', tr.dataset.delta || '',
-            $('lat').value.trim(), $('lon').value.trim(), $('off').value.trim()
+            $('lat').value.trim(), $('lon').value.trim(), $('off').value.trim(), $('zero').value
         ].join(','));
     });
     if (lines.length === 1) { setStatus('There are no measurements to save yet.', 'err'); return; }
@@ -688,13 +703,13 @@ function loadCsvText(text, fileName) {
     const key = h => h.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
     const head = table[0].map(key);
     const col = (...names) => { for (const n of names) { const i = head.indexOf(n); if (i >= 0) return i; } return -1; };
-    const cDate = col('date'), cTime = col('time'), cMeas = col('measured_azimuth', 'measured', 'azimuth');
+    const cDate = col('date'), cTime = col('time'), cMeas = col('measured_angle', 'measured_azimuth', 'measured', 'angle', 'azimuth');
     if (cDate < 0 || cTime < 0 || cMeas < 0) {
-        setStatus(`${fileName} needs columns named date, time and measured_azimuth in its first row.`, 'err');
+        setStatus(`${fileName} needs columns named date, time and measured_angle in its first row.`, 'err');
         return;
     }
     const cUse = col('use'), cLat = col('latitude', 'lat'), cLon = col('longitude', 'lon', 'long'),
-          cOff = col('tz_offset_hours', 'tz_offset', 'offset');
+          cOff = col('tz_offset_hours', 'tz_offset', 'offset'), cZero = col('device_calibration', 'calibration');
 
     const data = [];
     let badDates = 0, badTimes = 0, meta = null;
@@ -712,7 +727,7 @@ function loadCsvText(text, fileName) {
             meas: measRaw,
             use: !['0', 'false', 'no', 'n'].includes(useRaw)
         });
-        if (!meta) meta = { lat: get(cLat), lon: get(cLon), off: get(cOff) };
+        if (!meta) meta = { lat: get(cLat), lon: get(cLon), off: get(cOff), zero: get(cZero) };
     });
     if (!data.length) { setStatus(`${fileName} has no measurement rows.`, 'err'); return; }
 
@@ -722,6 +737,9 @@ function loadCsvText(text, fileName) {
         if (Number.isFinite(parseFloat(meta.lat))) $('lat').value = parseFloat(meta.lat);
         if (Number.isFinite(parseFloat(meta.lon))) $('lon').value = parseFloat(meta.lon);
         if (Number.isFinite(parseFloat(meta.off))) $('off').value = parseFloat(meta.off);
+        // Older files have no calibration column; they were made with the 180° convention.
+        const z = meta.zero === '' ? '180' : String(mod360(parseFloat(meta.zero)));
+        if (CALIBRATIONS.includes(z)) $('zero').value = z;
     }
     invalidate();
     const problems = [];
