@@ -117,13 +117,15 @@
                 <small>UK: 0 in winter, +1 in summer (BST)</small>
             </label>
             <label>Device calibration
+                <!-- Each value is the angle read when the sun shines directly on the
+                     wall, i.e. the middle of the range shown. -->
                 <select id="zero">
-                    <option value="0">0&deg;</option>
-                    <option value="90">90&deg;</option>
-                    <option value="180" selected>180&deg;</option>
-                    <option value="270">270&deg;</option>
+                    <option value="90">0&deg; to 180&deg;</option>
+                    <option value="180" selected>90&deg; to 270&deg;</option>
+                    <option value="0">&minus;90&deg; to 90&deg;</option>
+                    <option value="270">&minus;180&deg; to 0&deg;</option>
                 </select>
-                <small>Angle read when the sun shines directly on the wall</small>
+                <small>Max possible range of angle readings, going clockwise</small>
             </label>
         </div>
     </section>
@@ -480,6 +482,10 @@ function calculate() {
     if (!Number.isFinite(lon) || lon < -180 || lon > 180) return fail(lonEl, 'Enter a longitude between −180 and 180 degrees (east positive).');
     if (!Number.isFinite(off) || off < -14 || off > 14) return fail(offEl, 'Enter the time zone as hours from GMT/UT, between −14 and 14.');
     const zero = Number($('zero').value);          // device reading when the sun is normal to the wall
+    const zeroSigned = zero > 180 ? zero - 360 : zero;   // middle of the range as labelled (270 -> -90)
+    // Puts a reading on the same scale as the selected range (e.g. -45, not 315),
+    // with 180 degrees of slack each side, so readings that cross 0 stay together on the chart.
+    const onScale = m => zeroSigned - 180 + mod360(m - zeroSigned + 180);
 
     // --- rows ---
     const items = [];
@@ -540,8 +546,8 @@ function calculate() {
     const usedPts = [], exclPts = [];
     items.forEach(it => {
         const info = `${fmtDate(it.date)} ${it.time}: measured ${f2(it.meas)}°, calculated ${f2(it.calc)}°, declination ${signed(it.dec)}°`;
-        if (it.use) usedPts.push({ x: mod360(it.meas), y: st.adj[k++], info });
-        else exclPts.push({ x: mod360(it.meas), y: st.ref + wrap180(it.dec - st.ref), info });
+        if (it.use) usedPts.push({ x: onScale(it.meas), y: st.adj[k++], info, time: it.time });
+        else exclPts.push({ x: onScale(it.meas), y: st.ref + wrap180(it.dec - st.ref), info, time: it.time });
     });
 
     showResults(st, items.length, { lat, lon, off, zero });
@@ -559,7 +565,7 @@ function showResults(st, total, ctx) {
     $('decBig').textContent = signed(dec) + '°';
     $('decText').textContent = 'Mean wall declination (east of south)';
     $('decSub').textContent =
-        `Location ${ctx.lat}°, ${ctx.lon}° · time zone UT ${ctx.off >= 0 ? '+' : '−'}${Math.abs(ctx.off)} h · device calibration ${ctx.zero}°`;
+        `Location ${ctx.lat}°, ${ctx.lon}° · time zone UT ${ctx.off >= 0 ? '+' : '−'}${Math.abs(ctx.off)} h · angle range ${$('zero').selectedOptions[0].textContent}`;
     const ci = Number.isFinite(st.half) ? `${signed(wrap180(st.mean - st.half))} to ${signed(wrap180(st.mean + st.half))}°` : '–';
     const rows = [
         ['Measurements used', `${st.n} of ${total}`],
@@ -609,10 +615,34 @@ function drawChart() {
         datasets.push(hline(mean - sd, [6, 4], ''));
     }
 
+    // Writes each measurement's time (hh:mm:ss) just above its point.
+    const timeLabels = {
+        id: 'timeLabels',
+        afterDatasetsDraw(c) {
+            const ctx = c.ctx;
+            ctx.save();
+            ctx.font = '11px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+            ctx.fillStyle = v('--text');
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'bottom';
+            c.data.datasets.forEach((ds, i) => {
+                const meta = c.getDatasetMeta(i);
+                if (meta.hidden) return;
+                meta.data.forEach((el, j) => {
+                    const p = ds.data[j];
+                    if (p && p.time) ctx.fillText(p.time, el.x, el.y - 9);
+                });
+            });
+            ctx.restore();
+        }
+    };
+
     chart = new Chart($('chart'), {
         type: 'scatter',
         data: { datasets },
+        plugins: [timeLabels],
         options: {
+            layout: { padding: { top: 16 } },
             responsive: true,
             maintainAspectRatio: false,
             animation: false,
