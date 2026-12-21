@@ -38,6 +38,8 @@
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; }
     label { display: block; font-size: .85rem; font-weight: 600; }
     label small { display: block; font-weight: 400; color: var(--muted); margin-top: 3px; }
+    label small a { color: var(--accent); }
+    #place:empty { display: none; }
     input, select, button {
         font: inherit; font-size: 1rem; color: var(--text); background: var(--card);
         border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px;
@@ -108,13 +110,14 @@
         <div class="grid">
             <label>Latitude (&deg;, north +)
                 <input id="lat" type="number" step="any" inputmode="decimal" placeholder="e.g. 52.2053">
+                <small id="place" aria-live="polite"></small>
             </label>
             <label>Longitude (&deg;, east +, west &minus;)
                 <input id="lon" type="number" step="any" inputmode="decimal" placeholder="e.g. 0.1218">
             </label>
             <label>Time zone (hours from GMT/UT)
                 <input id="off" type="number" step="any" inputmode="decimal" value="0">
-                <small>UK: 0 in winter, +1 in summer (BST)</small>
+                <small id="offNote">UK: 0 in winter, +1 in summer (BST)</small>
             </label>
             <label>Device calibration
                 <!-- Each value is the angle read when the sun shines directly on the
@@ -407,10 +410,13 @@ function invalidate() {
     $('results').hidden = true;
     if (chart) { chart.destroy(); chart = null; }
     lastRender = null;
+    updateAutoOffset();          // a date may have changed
 }
 
 function onEdit(e) {
     if (e.target.classList) e.target.classList.remove('invalid');
+    if (e.target.id === 'off' && offAuto) setOffAuto(false);
+    if (e.target.id === 'lat' || e.target.id === 'lon') scheduleGeocode();
     invalidate();
 }
 tbody.addEventListener('input', onEdit);
@@ -418,6 +424,116 @@ tbody.addEventListener('input', onEdit);
     $(id).addEventListener('input', onEdit);
     $(id).addEventListener('change', onEdit);
 });
+
+/* =====================================================================
+   Time zone from this computer
+   Until the time zone box is edited by hand (or set by a loaded CSV), it
+   follows this computer's time zone, for the date in the first row that has
+   a readable date, so summer time is right for the measurement date rather
+   than for today.
+   ===================================================================== */
+let offAuto = true;
+const OFF_HINT = $('offNote').textContent;
+const computerZone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; } })();
+
+// Hours ahead of UT on this computer at local noon on an ISO date.
+function computerOffset(iso) {
+    const [y, m, d] = iso.split('-').map(Number);
+    return -new Date(y, m - 1, d, 12).getTimezoneOffset() / 60;
+}
+function firstRowDate() {
+    for (const tr of tbody.rows) {
+        const iso = normaliseDate(tr.querySelector('.date').value);
+        if (iso) return iso;
+    }
+    return todayISO();
+}
+function updateAutoOffset() {
+    if (!offAuto) return;
+    const iso = firstRowDate();
+    $('off').value = String(computerOffset(iso));
+    $('offNote').textContent = `From this computer's time zone${computerZone ? ` (${computerZone})` : ''} on ${fmtDate(iso)}`;
+}
+function setOffAuto(on) {
+    offAuto = on;
+    if (on) updateAutoOffset(); else $('offNote').textContent = OFF_HINT;
+}
+
+/* =====================================================================
+   Location: this device's position on first load, and a place name for
+   whatever latitude/longitude is entered (reverse geocoding by
+   OpenStreetMap Nominatim, which allows light use of about one request
+   per second, hence the pause after typing).
+   ===================================================================== */
+const OSM_CREDIT = ' · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a>';
+let geoTimer = null, geoAbort = null, geoKey = '', fixNote = '';
+
+function setPlace(text, credit) {
+    const el = $('place');
+    el.textContent = text;
+    if (credit) el.insertAdjacentHTML('beforeend', OSM_CREDIT);
+}
+
+function scheduleGeocode(delay = 1000) {
+    clearTimeout(geoTimer);
+    fixNote = '';                // any typed change means the position is no longer the device's own
+    geoTimer = setTimeout(reverseGeocode, delay);
+}
+
+async function reverseGeocode() {
+    const lat = parseFloat($('lat').value), lon = parseFloat($('lon').value);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+        if (geoAbort) geoAbort.abort();
+        geoKey = '';
+        setPlace('');
+        return;
+    }
+    const key = `${lat.toFixed(4)},${lon.toFixed(4)}`;      // about 10 m: no new lookup for smaller changes
+    if (key === geoKey) return;
+    geoKey = key;
+    if (geoAbort) geoAbort.abort();
+    const ac = geoAbort = new AbortController();
+    setPlace('Finding place name…');
+    try {
+        const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&lat=${lat}&lon=${lon}` +
+                    `&accept-language=${encodeURIComponent(navigator.language || 'en')}`;
+        const res = await fetch(url, { signal: ac.signal, headers: { Accept: 'application/json' } });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const j = await res.json();
+        if (ac !== geoAbort) return;                              // a newer lookup has started
+        const a = j.address || {};
+        const parts = [a.village || a.town || a.city || a.hamlet || a.suburb || a.municipality || a.locality,
+                       a.county || a.state_district || a.state, a.country]
+            .filter((p, i, arr) => p && arr.indexOf(p) === i);
+        const name = parts.length ? parts.join(', ') : (j.display_name || (j.error ? 'No named place here (at sea?)' : ''));
+        setPlace(name + fixNote, true);
+    } catch (err) {
+        if (err.name === 'AbortError') return;
+        geoKey = '';                                              // allow a retry on the next change
+        setPlace('Place name unavailable (no internet connection?)' + fixNote);
+    }
+}
+
+function locateDevice() {
+    if (!navigator.geolocation) { setPlace('This browser cannot give its location: enter it by hand.'); return; }
+    setPlace('Finding this device’s location…');
+    navigator.geolocation.getCurrentPosition(pos => {
+        const latEl = $('lat'), lonEl = $('lon');
+        if (latEl.value.trim() || lonEl.value.trim()) { reverseGeocode(); return; }   // already entered by hand or loaded
+        latEl.value = pos.coords.latitude.toFixed(5);
+        lonEl.value = pos.coords.longitude.toFixed(5);
+        invalidate();
+        geoKey = '';
+        const acc = pos.coords.accuracy;
+        fixNote = Number.isFinite(acc) ? ` · from this device, ±${acc < 1000 ? Math.round(acc) + ' m' : (acc / 1000).toFixed(1) + ' km'}` : '';
+        reverseGeocode();
+    }, err => {
+        const why = err.code === err.PERMISSION_DENIED ? 'permission was refused'
+                  : err.code === err.TIMEOUT ? 'it took too long' : 'it is not available';
+        if (!$('lat').value.trim()) setPlace(`Could not get this device’s location (${why}): enter it by hand.`);
+        else reverseGeocode();
+    }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+}
 
 // Tidy a typed date into dd-Mmm-yyyy as soon as the box loses focus.
 tbody.addEventListener('focusout', e => {
@@ -557,6 +673,8 @@ function calculate() {
     const notes = [];
     if (belowHorizon) notes.push(`${belowHorizon} row${belowHorizon > 1 ? 's have' : ' has'} the sun below the horizon (⚠): check the time and time zone.`);
     if (st.n < 3) notes.push('With fewer than three measurements the spread figures are not very meaningful.');
+    if (offAuto && new Set(items.map(it => computerOffset(it.date))).size > 1)
+        notes.push('The dates fall either side of a clock change, so one time zone setting cannot suit every row: enter the time zone by hand and calculate the two seasons separately.');
     setStatus(notes.length ? `Calculated ${items.length} row${items.length > 1 ? 's' : ''}. ${notes.join(' ')}` : `Calculated ${items.length} row${items.length > 1 ? 's' : ''}.`, notes.length ? 'warn' : 'ok');
 }
 
@@ -766,10 +884,11 @@ function loadCsvText(text, fileName) {
     if (meta) {
         if (Number.isFinite(parseFloat(meta.lat))) $('lat').value = parseFloat(meta.lat);
         if (Number.isFinite(parseFloat(meta.lon))) $('lon').value = parseFloat(meta.lon);
-        if (Number.isFinite(parseFloat(meta.off))) $('off').value = parseFloat(meta.off);
+        if (Number.isFinite(parseFloat(meta.off))) { setOffAuto(false); $('off').value = parseFloat(meta.off); }
         // Older files have no calibration column; they were made with the 180° convention.
         const z = meta.zero === '' ? '180' : String(mod360(parseFloat(meta.zero)));
         if (CALIBRATIONS.includes(z)) $('zero').value = z;
+        scheduleGeocode(0);
     }
     invalidate();
     const problems = [];
@@ -796,6 +915,8 @@ $('save').addEventListener('click', saveCsv);
 $('calc').addEventListener('click', calculate);
 
 resetRows(5);
+updateAutoOffset();
+locateDevice();
 </script>
 </body>
 </html>
