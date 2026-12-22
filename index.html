@@ -267,10 +267,12 @@ function toUtClock(isoDate, hms, offsetHours) {
                        u.getUTCHours(), u.getUTCMinutes(), u.getUTCSeconds());
 }
 
-// Accepts hh:mm, hh:mm:ss, and (from spreadsheets) 12-hour times with AM/PM.
-// Accepts hh:mm, hh:mm:ss, and (from spreadsheets) 12-hour times with AM/PM.
+// Accepts hh:mm, hh:mm:ss, hhmmss without colons (123943 = 12:39:43; 93943 =
+// 09:39:43, as a spreadsheet shows it after dropping the leading zero), and
+// (from spreadsheets) 12-hour times with AM/PM.
 function parseTime(s) {
-    const m =/^\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?\s*$/.exec(s || '');
+    const m = /^\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?\s*$/.exec(s || '') ||
+              /^\s*(\d{1,2})(\d{2})(\d{2})()\s*$/.exec(s || '');
     if (!m) return null;
     let hh = +m[1];
     const mm = +m[2], ss = m[3] === undefined ? 0 : +m[3];
@@ -535,11 +537,15 @@ function locateDevice() {
     }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
 }
 
-// Tidy a typed date into dd-Mmm-yyyy as soon as the box loses focus.
+// Tidy a typed date into dd-Mmm-yyyy, and a time into hh:mm:ss, as soon as the box loses focus.
 tbody.addEventListener('focusout', e => {
     if (e.target.classList.contains('date')) {
         const iso = normaliseDate(e.target.value);
         if (iso) e.target.value = fmtDate(iso);
+    }
+    if (e.target.classList.contains('time')) {
+        const hms = parseTime(e.target.value);
+        if (hms) e.target.value = `${pad2(hms[0])}:${pad2(hms[1])}:${pad2(hms[2])}`;
     }
 });
 
